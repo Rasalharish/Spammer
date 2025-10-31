@@ -1,25 +1,37 @@
-from flask import Flask, render_template, request, redirect, url_for, jsonify
-import pickle
-from utils.preprocessing import clean_message
+from flask import Flask, render_template, request, jsonify
+from spam_detector.detector import SpamDetector
 import os
+import logging
+
+# --- Logging Setup ---
+# Create logs directory if it doesn't exist
+if not os.path.exists('logs'):
+    os.makedirs('logs')
+
+# Configure logger for message history
+logger = logging.getLogger('MessageHistoryLogger')
+logger.setLevel(logging.INFO)
+handler = logging.FileHandler('logs/message_history.log', encoding='utf-8')
+formatter = logging.Formatter('%(asctime)s - %(message)s')
+handler.setFormatter(formatter)
+logger.addHandler(handler)
+# --- End Logging Setup ---
 
 app = Flask(__name__)
 
-# Load model and vectorizer
-with open('model/spam_classifier.pkl', 'rb') as f:
-    model, vectorizer = pickle.load(f)
+# Initialize the spam detector
+detector = SpamDetector()
 
-
-# Helper function to read recent deleted messages
+# Helper function to read recent messages from the log file
 def get_recent_messages():
-    if os.path.exists('deleted_messages.txt'):
-        with open('deleted_messages.txt', 'r', encoding='utf-8') as f:
+    log_file = 'logs/message_history.log'
+    if os.path.exists(log_file):
+        with open(log_file, 'r', encoding='utf-8') as f:
             lines = f.readlines()
-            return [line.strip() for line in lines[-10:]]  # Last 10 messages
-    else:
-        return []
-
-
+            # Extract the message part from each log line
+            messages = [line.split(' - ', 1)[1].strip() for line in lines if ' - ' in line]
+            return messages[-10:]  # Last 10 messages
+    return []
 
 # Home route
 @app.route('/', methods=['GET', 'POST'])
@@ -30,14 +42,8 @@ def index():
 
     if request.method == 'POST':
         message = request.form['message']
-        cleaned = clean_message(message)
-        vector = vectorizer.transform([cleaned])
-        prediction = model.predict(vector)[0]
-        result = "Spam" if prediction == 1 else "Ham"
-
-        # Save the message into deleted_messages.txt for recent list
-        with open('deleted_messages.txt', 'a', encoding='utf-8') as f:
-            f.write(message + '\n')
+        result = detector.predict(message)
+        logger.info(message)  # Log the checked message
 
     recent_messages = get_recent_messages()
 
@@ -49,15 +55,11 @@ def index():
         recent_messages=recent_messages
     )
 
-
 # Route for deletion
 @app.route('/delete', methods=['POST'])
 def delete_message():
     message = request.form['message']
-
-    # Save deleted messages to file
-    with open('deleted_messages.txt', 'a', encoding='utf-8') as f:
-        f.write(message + '\n')
+    logger.info(message)  # Log the message to be "deleted" (added to history)
 
     recent_messages = get_recent_messages()
 
@@ -69,38 +71,28 @@ def delete_message():
         recent_messages=recent_messages
     )
 
-
-
 @app.route('/api/message', methods=['POST'])
 def api_message():
     data = request.get_json()
-
     user_msg = data.get('text', '')
-
-    cleaned = clean_message(user_msg)
-    vector = vectorizer.transform([cleaned])
-    prediction = model.predict(vector)[0]
-    result = "Spam" if prediction == 1 else "Ham"
+    result = detector.predict(user_msg)
+    logger.info(user_msg)  # Log the checked message
 
     return jsonify({
         "message": user_msg,
         "result": result
     })
 
-
 @app.route('/api/delete', methods=['POST'])
 def api_delete():
     data = request.get_json()
     msg_to_delete = data.get('text', '')
-
-    with open('deleted_messages.txt', 'a', encoding='utf-8') as f:
-        f.write(msg_to_delete + '\n')
+    logger.info(msg_to_delete)  # Log the message
 
     return jsonify({
         "message": msg_to_delete,
         "status": "Deleted"
     })
-
 
 if __name__ == '__main__':
     app.run(debug=True)
